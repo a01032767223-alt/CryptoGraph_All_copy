@@ -146,6 +146,9 @@ nav.tabs button[aria-selected="true"]{color:var(--txt);border-bottom-color:var(-
   border:1px solid var(--line);border-radius:6px;font-family:var(--mono)
 }
 .chip[aria-pressed="true"]{background:#1E2A3E;color:var(--txt);border-color:#33465f}
+.ygroup{align-items:center;gap:5px}
+.ylab{font-size:10.5px;color:var(--txt-mute);font-family:var(--mono);margin-right:2px}
+#yIn,#yOut{min-width:30px;text-align:center;font-size:13px;line-height:1}
 #candle{display:block;width:100%;touch-action:none;cursor:crosshair}
 .readout{
   display:flex;gap:14px;flex-wrap:wrap;padding:8px 14px;border-top:1px solid var(--line-soft);
@@ -329,7 +332,7 @@ table.diag .ngc{color:var(--up)}
             <button data-v="70" aria-pressed="false">70</button>
             <button data-v="999" aria-pressed="false">전체</button>
           </div>
-          <div class="hint">칸 크기 = 규모 · 색 = 24h 등락률 (녹색 상승 / 빨강 하락)</div>
+          <div class="hint" id="mapNote">칸 크기 = 규모 · 색 = 24h 등락률 (녹색 상승 / 빨강 하락)</div>
         </div>
         <div class="stage-body">
           <svg id="treemap"></svg>
@@ -370,8 +373,14 @@ table.diag .ngc{color:var(--up)}
             <button class="chip" id="tglVol" aria-pressed="true">거래량</button>
             <button class="chip" id="tglWhale" aria-pressed="true">세력 레이더</button>
           </div>
+          <div class="chips ygroup">
+            <span class="ylab">가격 간격</span>
+            <button class="chip" id="yOut" title="간격 좁히기">－</button>
+            <button class="chip" id="yAuto" title="자동 맞춤">자동</button>
+            <button class="chip" id="yIn" title="간격 넓히기">＋</button>
+          </div>
           <div class="hint" style="width:100%;margin-left:0">
-            두 손가락으로 확대·축소 · 끌어서 이동 · 두 번 두드리면 원래대로
+            두 손가락 가로 벌림 = 기간 · 세로 벌림 = 가격 간격 · 끌어서 이동 · 두 번 두드리면 원래대로
           </div>
         </div>
         <div class="stage-body">
@@ -497,6 +506,8 @@ const S = {
   showMA: true,
   showVol: true,
   view: { start: 0, count: 90 },
+  yZoom: 1,             // 가격축 간격 배율 (1 = 자동 맞춤)
+  yOffset: 0,           // 가격축 상하 이동 (구간 폭 단위)
   loadingCandle: false,
   altHorizon: 90,       // 알트시즌 산정 기간 (일)
   alt: null,            // {d30, d90, at}
@@ -890,9 +901,6 @@ function drawTreemap() {
   const host = document.getElementById("treemap");
   const W = host.parentElement.clientWidth;
   if (!W) return;
-  /* 좁은 화면에서는 세로로 길게 잡아야 칸 안 글자가 읽힌다 */
-  const ratio = W < 620 ? 1.15 : 0.56;
-  const H = Math.max(340, Math.min(660, Math.round(W * ratio)));
   const key = S.sizeMode === "vol" ? "volPrice" : "volQty";
 
   const data = Object.values(S.byCode)
@@ -907,8 +915,34 @@ function drawTreemap() {
     return;
   }
 
-  const root = d3.hierarchy({ children: data }).sum((d) => d[key] || 0);
-  d3.treemap().size([W, H]).paddingInner(2).round(true)(root);
+  /* 종목이 많을수록 세로를 늘려야 꼬리 종목에도 글자가 들어간다 */
+  const n = data.length;
+  const ratio = W < 620 ? (0.90 + n * 0.0062) : (0.50 + n * 0.0032);
+  const H = Math.max(340, Math.min(W < 620 ? 1500 : 1000, Math.round(W * ratio)));
+
+  /* 거래대금 차이가 수천 배라 꼬리 종목은 픽셀 이하로 눌린다.
+     전체 합의 일정 비율을 최소 크기로 보장해 이름을 넣을 자리를 만든다.
+     순서는 그대로 유지되고, 보정이 걸리면 안내 문구에 표시한다. */
+  const total = d3.sum(data, (d) => d[key]) || 1;
+  const minShare = n > 100 ? 0.00042 : n > 45 ? 0.00085 : 0;
+  const floorV = total * minShare;
+  let floored = 0;
+  const sizeOf = (d) => {
+    const v = d[key] || 0;
+    if (v < floorV) { floored++; return floorV; }
+    return v;
+  };
+
+  const root = d3.hierarchy({ children: data }).sum(sizeOf);
+  const pad = n > 100 ? 1 : n > 50 ? 1.5 : 2;
+  d3.treemap().size([W, H]).paddingInner(pad).round(true)(root);
+
+  const note = document.getElementById("mapNote");
+  if (note) {
+    note.textContent = floored
+      ? `칸 크기 = 규모 · 색 = 24h 등락률 (녹색 상승 / 빨강 하락) · 하위 ${floored}종목은 최소 크기 보정`
+      : "칸 크기 = 규모 · 색 = 24h 등락률 (녹색 상승 / 빨강 하락)";
+  }
 
   const svg = d3.select(host).attr("viewBox", `0 0 ${W} ${H}`).attr("height", H);
   const nodes = svg.selectAll("g.n").data(root.leaves(), (d) => d.data.code);
@@ -918,6 +952,7 @@ function drawTreemap() {
   en.append("rect").attr("rx", 3);
   en.append("text").attr("class", "t1");
   en.append("text").attr("class", "t2");
+  en.append("title");
 
   const all = en.merge(nodes)
     .attr("transform", (d) => `translate(${d.x0},${d.y0})`)
@@ -938,23 +973,117 @@ function drawTreemap() {
     .attr("fill", (d) => heat(d.data.rate))
     .attr("stroke", "rgba(255,255,255,.06)");
 
+  /* 칸 크기에 따라 네 단계로 나눠 이름을 넣는다.
+     아주 작은 칸도 비워두지 않고 글자 크기를 줄여 티커를 표시한다. */
+  const cw = (d) => d.x1 - d.x0, chh = (d) => d.y1 - d.y0;
+
+  function tierOf(d) {
+    const w = cw(d), h = chh(d);
+    if (w >= 92 && h >= 58) return "full";   /* 한글명 + 등락률, 크게 */
+    if (w >= 54 && h >= 38) return "mid";    /* 한글명 + 등락률, 작게 */
+    if (w >= 32 && h >= 22) return "code";   /* 티커 가운데 정렬 */
+    if (w >= 9 && h >= 6.5) return "tiny";   /* 축소한 티커만 */
+    return "none";
+  }
+
+  /* 글자가 칸을 넘지 않는 최대 크기를 구한다 (한글은 폭이 거의 1em) */
+  const widthOf = (txt, fs) => {
+    let u = 0;
+    for (const ch of txt) u += /[가-힣ㄱ-ㅎ]/.test(ch) ? 1 : 0.62;
+    return u * fs;
+  };
+  function fitFont(txt, w, h, max, min) {
+    let unit = 0;
+    for (const ch of txt) unit += /[가-힣ㄱ-ㅎ]/.test(ch) ? 1 : 0.62;
+    return Math.max(min, Math.min(max, (w - 3) / Math.max(unit, 0.6), h * 0.8));
+  }
+
+  /* 최소 글자 크기로도 넘칠 때는 티커를 잘라 넣는다 (아예 비우지 않기 위해) */
+  function shrinkCode(d, minFs) {
+    const code = d.data.code, w = cw(d) - 2;
+    const maxChars = Math.max(1, Math.floor(w / (minFs * 0.62)));
+    return code.length <= maxChars ? code : code.slice(0, maxChars);
+  }
+
+  /* 칸 안에 한글명이 들어가면 한글명, 아니면 티커 */
+  function labelFor(d, fs, pad) {
+    const ko = nameOf(d.data.code);
+    return widthOf(ko, fs) <= cw(d) - pad ? ko : d.data.code;
+  }
+
   all.select(".t1")
-    .attr("x", 7).attr("y", 18)
     .attr("fill", "#fff").attr("font-weight", 700)
-    .attr("font-size", (d) => sizeFor(d, 15, 11))
     .attr("pointer-events", "none")
-    .text((d) => fits(d, 46, 26) ? nameOf(d.data.code) : (fits(d, 30, 18) ? d.data.code : ""));
+    .attr("text-anchor", (d) => {
+      const t = tierOf(d);
+      return (t === "full" || t === "mid") ? "start" : "middle";
+    })
+    .attr("x", (d) => {
+      const t = tierOf(d);
+      return (t === "full" || t === "mid") ? 7 : cw(d) / 2;
+    })
+    .attr("y", (d) => {
+      const t = tierOf(d);
+      if (t === "full") return 18;
+      if (t === "mid") return 15;
+      if (t === "code") return chh(d) >= 34 ? chh(d) / 2 - 1 : chh(d) / 2 + 3.5;
+      if (t === "tiny") return chh(d) / 2 + fitFont(d.data.code, cw(d), chh(d), 9, 4.5) * 0.36;
+      return -99;
+    })
+    .attr("font-size", (d) => {
+      const t = tierOf(d);
+      if (t === "full") return 15;
+      if (t === "mid") return 11.5;
+      if (t === "code") return fitFont(d.data.code, cw(d), chh(d), 10.5, 6);
+      if (t === "tiny") return fitFont(d.data.code, cw(d), chh(d), 9, 4.5);
+      return 1;
+    })
+    .attr("font-family", (d) => {
+      const t = tierOf(d);
+      return (t === "code" || t === "tiny") ? "var(--mono)" : "inherit";
+    })
+    .text((d) => {
+      const t = tierOf(d);
+      if (t === "full") return labelFor(d, 15, 12);
+      if (t === "mid") return labelFor(d, 11.5, 10);
+      if (t === "code") return shrinkCode(d, fitFont(d.data.code, cw(d), chh(d), 10.5, 6));
+      if (t === "tiny") return shrinkCode(d, fitFont(d.data.code, cw(d), chh(d), 9, 4.5));
+      return "";
+    });
 
   all.select(".t2")
-    .attr("x", 7).attr("y", (d) => sizeFor(d, 36, 30))
     .attr("fill", "rgba(255,255,255,.85)").attr("font-weight", 600)
     .attr("font-family", "var(--mono)")
-    .attr("font-size", (d) => sizeFor(d, 12.5, 10))
     .attr("pointer-events", "none")
-    .text((d) => fits(d, 46, 42) ? fmtRate(d.data.rate) : "");
+    .attr("text-anchor", (d) => tierOf(d) === "code" ? "middle" : "start")
+    .attr("x", (d) => tierOf(d) === "code" ? cw(d) / 2 : 7)
+    .attr("y", (d) => {
+      const t = tierOf(d);
+      if (t === "full") return 36;
+      if (t === "mid") return 29;
+      if (t === "code" && chh(d) >= 34) return chh(d) / 2 + 11;
+      return -99;
+    })
+    .attr("font-size", (d) => {
+      const t = tierOf(d);
+      if (t === "full") return 12.5;
+      if (t === "mid") return 10;
+      return 8.6;
+    })
+    .text((d) => {
+      const t = tierOf(d);
+      if (t === "full" || t === "mid") return fmtRate(d.data.rate);
+      if (t === "code" && chh(d) >= 34) return fmtRate(d.data.rate);
+      return "";
+    });
 
-  function fits(d, w, h) { return (d.x1 - d.x0) > w && (d.y1 - d.y0) > h; }
-  function sizeFor(d, big, small) { return (d.x1 - d.x0) > 92 && (d.y1 - d.y0) > 58 ? big : small; }
+  /* 글자가 아예 안 들어가는 칸도 길게 누르면 정보가 뜨도록 */
+  all.select("title").text((d) =>
+    `${nameOf(d.data.code)} (${d.data.code})\n` +
+    `현재가 ${fmtKRW(d.data.price)}원 · ${fmtRate(d.data.rate)}\n` +
+    `거래대금 ${fmtBig(d.data.volPrice)}원`);
+
+  /* 칸 사이 여백을 줄여 작은 종목도 자리를 확보한다 */
 }
 
 const nameOf = (code) => (S.markets.find((m) => m.code === code) || {}).ko || code;
@@ -1095,6 +1224,7 @@ async function loadCandles() {
     S.candles = [...seen.values()].sort((a, b) => a.t - b.t);
     S.view.count = Math.min(90, S.candles.length);
     S.view.start = Math.max(0, S.candles.length - S.view.count);
+    S.yZoom = 1; S.yOffset = 0;
     drawCandle();
   } catch (e) {
     document.getElementById("cdEmpty").textContent = "캔들을 불러오지 못했습니다. 잠시 후 다시 시도하세요.";
@@ -1187,6 +1317,15 @@ function drawWhaleBar(sig, s, c) {
 }
 
 let hoverIdx = null;
+let lastGeom = { priceH: 300, span: 1, plotW: 300, mR: 66 };
+
+/* 가격축 배율 조작 */
+function setYZoom(v, keepOffset) {
+  S.yZoom = Math.max(0.25, Math.min(8, v));
+  if (!keepOffset && S.yZoom === 1) S.yOffset = 0;
+  drawCandle();
+}
+function resetY() { S.yZoom = 1; S.yOffset = 0; drawCandle(); }
 
 function drawCandle() {
   const host = document.getElementById("candle");
@@ -1215,8 +1354,12 @@ function drawCandle() {
   const cw = plotW / c;
   const bw = Math.max(1, cw * 0.68);
   const lo = d3.min(vis, (d) => d.l), hi = d3.max(vis, (d) => d.h);
-  const pad = (hi - lo) * 0.08 || hi * 0.01;
-  const y = d3.scaleLinear().domain([lo - pad, hi + pad]).range([mT + priceH, mT]);
+  const span = (hi - lo) || hi * 0.02;
+  const center = (hi + lo) / 2 + S.yOffset * span;
+  const half = span * 0.54 / S.yZoom;          /* 배율이 클수록 간격이 넓어진다 */
+  const y = d3.scaleLinear().domain([center - half, center + half])
+    .range([mT + priceH, mT]);
+  lastGeom = { priceH, span, plotW, mR };
   const yv = d3.scaleLinear().domain([0, d3.max(vis, (d) => d.v) || 1]).range([H - mB, H - mB - volH]);
   const xi = (i) => i * cw + cw / 2;
 
@@ -1225,7 +1368,7 @@ function drawCandle() {
 
   /* 그리드 + 가격축 */
   const gAxis = svg.append("g");
-  y.ticks(6).forEach((t) => {
+  y.ticks(Math.max(4, Math.min(14, Math.round(6 * Math.sqrt(S.yZoom))))).forEach((t) => {
     gAxis.append("line").attr("x1", 0).attr("x2", plotW).attr("y1", y(t)).attr("y2", y(t))
       .attr("stroke", "#182333").attr("stroke-width", 1);
     gAxis.append("text").attr("x", plotW + 8).attr("y", y(t) + 3.5)
@@ -1359,6 +1502,13 @@ function drawCandle() {
     setReadout(S.candles[S.candles.length - 1], sig[sig.length - 1]);
   }
 
+  if (S.yZoom !== 1 || S.yOffset !== 0) {
+    svg.append("text").attr("x", plotW - 8).attr("y", H - mB - 6)
+      .attr("text-anchor", "end").attr("fill", "#7A8CA6")
+      .attr("font-size", 9.5).attr("font-family", "var(--mono)")
+      .text(`세로 ×${S.yZoom.toFixed(2)}`);
+  }
+
   drawWhaleBar(sig, s, c);
 }
 
@@ -1415,20 +1565,36 @@ function bindCandle() {
     if (!S.candles.length) return;
     e.preventDefault();
     const rect = el.getBoundingClientRect();
+    /* 오른쪽 가격축 위 또는 Shift 를 누른 채면 세로 간격을 조절한다 */
+    if (e.shiftKey || (e.clientX - rect.left) > rect.width - MR) {
+      setYZoom(S.yZoom * (e.deltaY > 0 ? 0.88 : 1.14), true);
+      return;
+    }
     const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / (rect.width - MR)));
     zoomTo(S.view.count * (e.deltaY > 0 ? 1.15 : 0.87), idxAtX(e.clientX, rect), frac);
   }, { passive: false });
 
   /* ---- 마우스 ---- */
-  el.addEventListener("mousedown", (e) => { drag = { x: e.clientX, s: S.view.start }; });
+  el.addEventListener("mousedown", (e) => {
+    const rect = el.getBoundingClientRect();
+    const onAxis = (e.clientX - rect.left) > rect.width - MR;
+    drag = { x: e.clientX, y: e.clientY, s: S.view.start, o: S.yOffset, z: S.yZoom, onAxis };
+  });
   el.addEventListener("mousemove", (e) => {
     if (!S.candles.length) return;
     const rect = el.getBoundingClientRect();
+    if (drag && drag.onAxis) {
+      /* 가격축을 위아래로 끌면 간격이 늘거나 줄어든다 */
+      setYZoom(drag.z * Math.exp((drag.y - e.clientY) / 220), true);
+      return;
+    }
     if (drag) {
       const cw = (rect.width - MR) / S.view.count;
       S.view.start = Math.max(0, Math.min(
         drag.s + Math.round((drag.x - e.clientX) / cw),
         S.candles.length - S.view.count));
+      /* 세로로도 함께 이동 */
+      S.yOffset = drag.o - ((drag.y - e.clientY) / lastGeom.priceH) * (1.08 / S.yZoom);
     } else {
       hoverIdx = Math.floor((e.clientX - rect.left) / ((rect.width - MR) / S.view.count));
     }
@@ -1438,8 +1604,6 @@ function bindCandle() {
   el.addEventListener("mouseleave", () => { drag = null; hoverIdx = null; drawCandle(); });
 
   /* ---- 터치: 한 손가락은 이동, 두 손가락은 핀치 ---- */
-  const dist = (t) => Math.hypot(
-    t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
   const mid = (t) => (t[0].clientX + t[1].clientX) / 2;
 
   el.addEventListener("touchstart", (e) => {
@@ -1448,8 +1612,10 @@ function bindCandle() {
     if (e.touches.length >= 2) {
       const cx = mid(e.touches);
       pinch = {
-        d0: dist(e.touches) || 1,
+        dx0: Math.abs(e.touches[0].clientX - e.touches[1].clientX),
+        dy0: Math.abs(e.touches[0].clientY - e.touches[1].clientY),
         count0: S.view.count,
+        zoom0: S.yZoom,
         anchor: idxAtX(cx, rect),
         frac: Math.max(0, Math.min(1, (cx - rect.left) / (rect.width - MR)))
       };
@@ -1457,7 +1623,8 @@ function bindCandle() {
       hoverIdx = null;
     } else {
       pinch = null;
-      drag = { x: e.touches[0].clientX, s: S.view.start };
+      drag = { x: e.touches[0].clientX, y: e.touches[0].clientY,
+               s: S.view.start, o: S.yOffset };
     }
   }, { passive: false });
 
@@ -1467,8 +1634,16 @@ function bindCandle() {
     const rect = el.getBoundingClientRect();
 
     if (pinch && e.touches.length >= 2) {
-      const d = dist(e.touches) || 1;
-      zoomTo(pinch.count0 * (pinch.d0 / d), pinch.anchor, pinch.frac);
+      const dx = Math.abs(e.touches[0].clientX - e.touches[1].clientX);
+      const dy = Math.abs(e.touches[0].clientY - e.touches[1].clientY);
+      /* 손가락을 가로로 벌리면 기간이, 세로로 벌리면 가격 간격이 바뀐다.
+         처음 간격이 너무 좁은 축은 흔들리므로 건드리지 않는다. */
+      if (pinch.dy0 > 45 && dy > 1) S.yZoom = Math.max(0.25, Math.min(8, pinch.zoom0 * (dy / pinch.dy0)));
+      if (pinch.dx0 > 45 && dx > 1) {
+        zoomTo(pinch.count0 * (pinch.dx0 / dx), pinch.anchor, pinch.frac);
+      } else {
+        drawCandle();
+      }
       return;
     }
     if (drag && e.touches.length === 1) {
@@ -1476,6 +1651,8 @@ function bindCandle() {
       S.view.start = Math.max(0, Math.min(
         drag.s + Math.round((drag.x - e.touches[0].clientX) / cw),
         S.candles.length - S.view.count));
+      S.yOffset = drag.o -
+        ((drag.y - e.touches[0].clientY) / lastGeom.priceH) * (1.08 / S.yZoom);
       drawCandle();
     }
   }, { passive: false });
@@ -1485,7 +1662,8 @@ function bindCandle() {
     /* 두 손가락 중 하나만 떼면 남은 손가락으로 이동을 이어간다 */
     if (e.touches.length === 1) {
       pinch = null;
-      drag = { x: e.touches[0].clientX, s: S.view.start };
+      drag = { x: e.touches[0].clientX, y: e.touches[0].clientY,
+               s: S.view.start, o: S.yOffset };
     }
   };
   el.addEventListener("touchend", endTouch);
@@ -1498,6 +1676,7 @@ function bindCandle() {
     if (now - lastTap < 300 && S.candles.length) {
       S.view.count = Math.min(90, S.candles.length);
       S.view.start = S.candles.length - S.view.count;
+      S.yZoom = 1; S.yOffset = 0;
       drawCandle();
     }
     lastTap = now;
@@ -1582,6 +1761,10 @@ function bindUI() {
   tg("tglMA", "showMA", drawCandle);
   tg("tglVol", "showVol", drawCandle);
   tg("tglWhale", "showWhale", drawCandle);
+
+  document.getElementById("yIn").addEventListener("click", () => setYZoom(S.yZoom * 1.3, true));
+  document.getElementById("yOut").addEventListener("click", () => setYZoom(S.yZoom / 1.3, true));
+  document.getElementById("yAuto").addEventListener("click", resetY);
 
   let rz;
   window.addEventListener("resize", () => {
