@@ -190,7 +190,48 @@ footer b{color:var(--txt-dim)}
 .whale .neu{background:rgba(120,140,166,.14);color:#9BAEC6;border:1px solid rgba(120,140,166,.3)}
 .whale b{color:var(--txt);font-weight:700}
 .whale .off{color:var(--txt-mute)}
+.fatal{padding:34px 20px;text-align:center;line-height:1.85}
+.fatal h3{margin:0 0 10px;font-size:14px;font-weight:700;color:var(--txt)}
+.fatal p{margin:0 0 6px;font-size:12.5px;color:var(--txt-dim)}
+.fatal code{
+  font-family:var(--mono);font-size:11.5px;background:#0A1018;
+  border:1px solid var(--line);border-radius:5px;padding:1px 6px;color:var(--gold)
+}
+.fatal .why{
+  margin:14px auto 0;max-width:460px;text-align:left;font-size:11.5px;
+  color:var(--txt-mute);background:#0B1119;border:1px solid var(--line);
+  border-radius:8px;padding:11px 13px;line-height:1.75
+}
+.retry{
+  margin-top:16px;padding:9px 20px;font-size:13px;font-weight:700;
+  background:#1E2A3E;border:1px solid #33465f;border-radius:8px;color:var(--txt)
+}
+.retry:hover{background:#26344B}
 .hidden{display:none !important}
+@media(max-width:560px){
+  .wrap{padding:10px 11px 70px}
+  header{padding:10px 12px;gap:9px;margin-bottom:11px}
+  .brand h1{font-size:17px}
+  .brand .sub{font-size:10px}
+  .live{font-size:10px;padding:4px 8px}
+  .strip{grid-template-columns:repeat(2,1fr);gap:8px;margin-bottom:11px}
+  .card{padding:10px 11px}
+  .card.span2{grid-column:1/-1}
+  .card .lab{font-size:10px;margin-bottom:5px}
+  .tick .px{font-size:17px}
+  .spark{height:24px}
+  .gval{font-size:23px}
+  .gaugebox{gap:10px}
+  nav.tabs button{padding:8px 13px;font-size:12.5px}
+  .stage-head{padding:9px 11px;gap:8px}
+  .stage-head .hint{width:100%;margin-left:0;font-size:10px}
+  .rows{max-height:430px}
+  .readout,.whale{font-size:10.5px;gap:9px;padding:7px 11px}
+  .cd-head{padding:10px 11px;gap:9px}
+  .cd-title{font-size:15px}
+  .cd-price{font-size:17px}
+  footer{font-size:10.5px}
+}
 @media (prefers-reduced-motion:reduce){*{animation:none !important;transition:none !important}}
 </style>
 </head>
@@ -217,7 +258,7 @@ footer b{color:var(--txt-dim)}
       <div class="tick"><span class="px num">-</span><span class="rate num">-</span></div>
       <svg class="spark" viewBox="0 0 200 30" preserveAspectRatio="none"></svg>
     </div>
-    <div class="card">
+    <div class="card span2">
       <div class="lab">시장 온도 · 상승 종목 비율</div>
       <div class="gaugebox">
         <svg id="gauge" width="118" height="70" viewBox="0 0 118 70"></svg>
@@ -227,7 +268,7 @@ footer b{color:var(--txt-dim)}
         </div>
       </div>
     </div>
-    <div class="card">
+    <div class="card span2">
       <div class="lab">알트시즌 지수<span class="segmini" id="segAlt"><button data-v="90" aria-pressed="true">90일</button><button data-v="30" aria-pressed="false">30일</button></span></div>
       <div class="gaugebox">
         <svg id="gaugeAlt" width="118" height="70" viewBox="0 0 118 70"></svg>
@@ -238,7 +279,7 @@ footer b{color:var(--txt-dim)}
         </div>
       </div>
     </div>
-    <div class="card">
+    <div class="card span2">
       <div class="lab">24시간 총 거래대금</div>
       <div class="tick"><span class="px num" id="totVol">-</span></div>
       <div class="gnote" id="totNote">원화마켓 전 종목 합계</div>
@@ -266,9 +307,12 @@ footer b{color:var(--txt-dim)}
             <button data-v="70" aria-pressed="false">70</button>
             <button data-v="999" aria-pressed="false">전체</button>
           </div>
-          <div class="hint">칸 크기 = 규모 · 색 = 24h 등락률</div>
+          <div class="hint">칸 크기 = 규모 · 색 = 24h 등락률 (파랑 상승 / 빨강 하락)</div>
         </div>
-        <div class="stage-body"><svg id="treemap"></svg></div>
+        <div class="stage-body">
+          <svg id="treemap"></svg>
+          <div class="fatal hidden" id="fatal"></div>
+        </div>
       </section>
 
       <!-- 러닝 바 -->
@@ -397,11 +441,15 @@ const fmtBig = (v) => {
 };
 const rateColor = (r) => r > 0 ? "var(--up)" : r < 0 ? "var(--down)" : "var(--flat)";
 
-/* 등락률 → 배경색 (국내 관행: 빨강 상승 / 파랑 하락) */
+/* 트리맵 전용 등락률 색 (국제 관행: 파랑 상승 / 빨강 하락)
+   숫자와 캔들 등 나머지 화면은 국내 관행(빨강 상승 / 파랑 하락)을 그대로 유지한다. */
 const heat = d3.scaleLinear()
   .domain([-0.10, -0.04, -0.012, 0, 0.012, 0.04, 0.10])
-  .range(["#0B4BA8", "#1D5FC4", "#2C4A6E", "#334053", "#7A3947", "#D6394C", "#FF2E43"])
+  .range(["#FF2E43", "#D6394C", "#7A3947", "#334053", "#2C4A6E", "#1D5FC4", "#0B4BA8"])
   .clamp(true);
+
+/* 트리맵 말풍선 글자색도 칸 색과 같은 규칙을 따라야 헷갈리지 않는다 */
+const mapRateColor = (r) => r > 0 ? "#4D93FF" : r < 0 ? "#FF4D5E" : "var(--flat)";
 
 /* ============================================================
    1. 마스터 데이터 적재
@@ -457,7 +505,9 @@ function setLed(state, text) {
 }
 
 function connectWS() {
-  if (ws) { try { ws.close(); } catch (e) {} }
+  /* 기존 소켓의 onclose 를 먼저 떼야 자동 재연결이 중복으로 돌지 않는다 */
+  if (ws) { try { ws.onclose = null; ws.onerror = null; ws.close(); } catch (e) {} }
+  clearInterval(wsTimer);
   ws = new WebSocket("wss://api.upbit.com/websocket/v1");
   ws.binaryType = "arraybuffer";
 
@@ -720,13 +770,23 @@ const hideTip = () => (tip.style.opacity = 0);
 function drawTreemap() {
   const host = document.getElementById("treemap");
   const W = host.parentElement.clientWidth;
-  const H = Math.max(360, Math.min(620, Math.round(W * 0.56)));
+  if (!W) return;
+  /* 좁은 화면에서는 세로로 길게 잡아야 칸 안 글자가 읽힌다 */
+  const ratio = W < 620 ? 1.15 : 0.56;
+  const H = Math.max(340, Math.min(660, Math.round(W * ratio)));
   const key = S.sizeMode === "vol" ? "volPrice" : "volQty";
 
   const data = Object.values(S.byCode)
     .filter((t) => t[key] > 0)
     .sort((a, b) => b[key] - a[key])
     .slice(0, S.topN);
+
+  /* 데이터가 없으면 빈 루트가 잎으로 잡혀 NaN 칸이 그려진다 → 즉시 중단 */
+  if (!data.length) {
+    d3.select(host).selectAll("*").remove();
+    d3.select(host).attr("viewBox", "0 0 10 10").attr("height", 0);
+    return;
+  }
 
   const root = d3.hierarchy({ children: data }).sum((d) => d[key] || 0);
   d3.treemap().size([W, H]).paddingInner(2).round(true)(root);
@@ -747,7 +807,7 @@ function drawTreemap() {
       showTip(
         `<div class="t">${nameOf(t.code)} <span class="l">${t.code}</span></div>
          <div class="l">현재가 ${fmtKRW(t.price)}원</div>
-         <div class="l" style="color:${rateColor(t.rate)}">등락 ${fmtRate(t.rate)}</div>
+         <div class="l" style="color:${mapRateColor(t.rate)}">등락 ${fmtRate(t.rate)}</div>
          <div class="l">거래대금 ${fmtBig(t.volPrice)}원</div>`, ev);
     })
     .on("mouseleave", hideTip)
@@ -789,14 +849,16 @@ function drawRunning() {
   const N = 22, rowH = 22, top = 14;
   const H = top + N * rowH + 14;
 
+  if (!W) return;
   let data = Object.values(S.byCode).filter((t) => t.volPrice > 0);
+  if (!data.length) { d3.select(host).selectAll("*").remove(); return; }
   if (S.runMode === "up") data.sort((a, b) => b.rate - a.rate);
   else if (S.runMode === "down") data.sort((a, b) => a.rate - b.rate);
   else data.sort((a, b) => b.volPrice - a.volPrice);
   data = data.slice(0, N);
 
   const valOf = (t) => S.runMode === "vol" ? t.volPrice : Math.abs(t.rate);
-  const L = 96, R = 92;
+  const L = W < 620 ? 74 : 96, R = W < 620 ? 74 : 92;
   const x = d3.scaleLinear().domain([0, d3.max(data, valOf) || 1]).range([0, Math.max(20, W - L - R)]);
 
   const svg = d3.select(host).attr("viewBox", `0 0 ${W} ${H}`).attr("height", H);
@@ -1309,36 +1371,81 @@ function bindUI() {
 /* ============================================================
    10. 부팅
    ============================================================ */
-function tickClock() {
-  document.getElementById("clock").textContent =
-    new Date().toLocaleTimeString("ko-KR", { hour12: false });
+/* 최대 3회까지 간격을 늘려가며 재시도한다 */
+async function loadAll() {
+  const fatal = document.getElementById("fatal");
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      setLed("", attempt === 1 ? "데이터 불러오는 중" : `재시도 ${attempt}/3`);
+      await loadMarkets();
+      await loadTickers();
+      fatal.classList.add("hidden");
+      document.getElementById("treemap").style.display = "";
+      return true;
+    } catch (e) {
+      if (attempt < 3) await new Promise((r) => setTimeout(r, attempt * 1200));
+      else showFatal(e);
+    }
+  }
+  return false;
 }
 
-async function boot() {
-  bindUI();
-  setInterval(tickClock, 1000); tickClock();
-  setLed("", "데이터 불러오는 중");
+function showFatal(err) {
+  setLed("err", "데이터 불러오기 실패");
+  const local = location.protocol === "file:";
+  const framed = window.self !== window.top;
+  const fatal = document.getElementById("fatal");
+  document.getElementById("treemap").style.display = "none";
 
-  try {
-    await loadMarkets();
-    await loadTickers();
-  } catch (e) {
-    setLed("err", "데이터 불러오기 실패");
-    document.getElementById("treemap").insertAdjacentHTML("afterend",
-      `<div class="empty">업비트 API에 연결하지 못했습니다.<br />
-       네트워크가 차단된 환경이라면 소스 상단의 <code>PROXY</code> 값을 설정하세요.</div>`);
-    return;
+  let why;
+  if (framed) {
+    why = "지금 이 화면은 미리보기 틀 안에서 열려 있습니다. " +
+          "미리보기는 외부 서버 호출을 막기 때문에 시세가 비어 보이는 것이 정상입니다. " +
+          "깃허브 페이지에 올리거나 파일을 브라우저에서 직접 열면 정상 동작합니다.";
+  } else if (local) {
+    why = "파일을 직접 연 상태(file://)입니다. 대부분의 브라우저에서는 그대로 동작하지만, " +
+          "차단된다면 간단한 로컬 서버로 여시면 됩니다. 예: python3 -m http.server 8000";
+  } else {
+    why = "업비트 서버 응답이 없습니다. 통신망 차단이나 일시적 점검일 수 있습니다. " +
+          "사내망·학교망처럼 외부 호출이 막힌 곳이라면 소스 상단 PROXY 값을 설정하세요.";
   }
 
+  fatal.innerHTML =
+    `<h3>업비트 시세를 불러오지 못했습니다</h3>` +
+    `<p>${err && err.message ? "응답: " + err.message : ""}</p>` +
+    `<div class="why">${why}</div>` +
+    `<p style="margin-top:12px">우회가 필요하면 <code>index.html</code> 상단의 ` +
+    `<code>const PROXY = ""</code> 에 워커 주소를 넣으세요.</p>` +
+    `<button class="retry" id="retryBtn">다시 시도</button>`;
+  fatal.classList.remove("hidden");
+  document.getElementById("retryBtn").addEventListener("click", async () => {
+    fatal.innerHTML = `<p>다시 연결하는 중…</p>`;
+    if (await loadAll()) startApp();
+  });
+}
+
+function tickClock() {
+  const n = new Date(), z = (v) => String(v).padStart(2, "0");
+  document.getElementById("clock").textContent =
+    `${z(n.getHours())}:${z(n.getMinutes())}:${z(n.getSeconds())}`;
+}
+
+let started = false;
+
+/* 적재 성공 이후의 기동 절차 — 최초 부팅과 재시도가 함께 쓴다 */
+function startApp() {
   drawStrip();
   drawRows();
   drawTreemap();
   drawSpark("BTC", "cardBTC");
   drawSpark("ETH", "cardETH");
   connectWS();
-
-  /* 알트시즌 지수: 일봉 50종목 집계 (첫 산출 약 10초, 이후 30분마다 갱신) */
   computeAltSeason();
+
+  if (started) return;   /* 타이머 중복 등록 방지 */
+  started = true;
+
+  /* 알트시즌 지수는 30분마다 재집계 */
   setInterval(computeAltSeason, 1800000);
 
   /* 1초마다 화면 갱신 (원본의 스토어 스로틀링 패턴 계승) */
@@ -1366,6 +1473,12 @@ async function boot() {
   /* 주소창 해시로 진입한 종목 복원 */
   const h = location.hash.replace("#", "").toUpperCase();
   if (h && S.byCode[h]) select(h);
+}
+
+async function boot() {
+  bindUI();
+  setInterval(tickClock, 1000); tickClock();
+  if (await loadAll()) startApp();
 }
 
 if ("serviceWorker" in navigator) {
