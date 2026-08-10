@@ -150,6 +150,7 @@ nav.tabs button[aria-selected="true"]{color:var(--txt);border-bottom-color:var(-
 .ylab{font-size:10.5px;color:var(--txt-mute);font-family:var(--mono);margin-right:2px}
 #yIn,#yOut{min-width:30px;text-align:center;font-size:13px;line-height:1}
 #candle{display:block;width:100%;touch-action:none;cursor:crosshair}
+.axis-zone{fill:rgba(232,184,75,.035);pointer-events:none}
 .readout{
   display:flex;gap:14px;flex-wrap:wrap;padding:8px 14px;border-top:1px solid var(--line-soft);
   font-family:var(--mono);font-size:11px;color:var(--txt-dim);min-height:33px
@@ -380,7 +381,8 @@ table.diag .ngc{color:var(--up)}
             <button class="chip" id="yIn" title="간격 넓히기">＋</button>
           </div>
           <div class="hint" style="width:100%;margin-left:0">
-            두 손가락 가로 벌림 = 기간 · 세로 벌림 = 가격 간격 · 끌어서 이동 · 두 번 두드리면 원래대로
+            차트를 끌면 이동 · 오른쪽 가격 눈금을 위아래로 끌면 간격 조절 ·
+            두 손가락 가로 벌림 = 기간, 세로 벌림 = 간격 · 두 번 두드리면 원래대로
           </div>
         </div>
         <div class="stage-body">
@@ -1366,6 +1368,11 @@ function drawCandle() {
   const svg = d3.select(host).attr("viewBox", `0 0 ${W} ${H}`).attr("height", H);
   svg.selectAll("*").remove();
 
+  /* 가격축 조작 영역 표시 — 평소엔 은은하게, 만졌을 때만 눈에 띄게 하고 싶지만
+     정적 SVG라 항상 살짝만 표시해 존재를 알린다 */
+  svg.append("rect").attr("class", "axis-zone")
+    .attr("x", plotW).attr("y", mT).attr("width", mR).attr("height", priceH);
+
   /* 그리드 + 가격축 */
   const gAxis = svg.append("g");
   y.ticks(Math.max(4, Math.min(14, Math.round(6 * Math.sqrt(S.yZoom))))).forEach((t) => {
@@ -1558,15 +1565,26 @@ function zoomTo(newCount, anchorIdx, frac) {
 
 function bindCandle() {
   const el = document.getElementById("candle");
-  let drag = null, pinch = null;
+  const inAxis = (clientX, rect) => (clientX - rect.left) > rect.width - MR;
+  const mid = (t) => (t[0].clientX + t[1].clientX) / 2;
 
-  /* ---- 마우스 휠: 커서 위치를 기준으로 확대 ---- */
+  let panDrag = null;     /* 본문 영역, 한 손가락 → 좌우 이동 */
+  let yDrag = null;       /* 가격축 영역, 한 손가락 → 세로 간격 */
+  let pinch = null;       /* 두 손가락 → 가로 벌림 = 기간, 세로 벌림 = 간격 */
+
+  /* 탭(더블탭 판정용) 상태 — 이 제스처가 두 손가락을 거쳤거나
+     크게 움직였다면 손가락을 떼는 순간을 탭으로 치지 않는다.
+     이 판정이 없으면 핀치를 끝내려 두 손가락을 뗄 때
+     (동시에 떨어지는 경우가 거의 없다) 연속된 touchend 두 번이
+     더블탭으로 오인되어 방금 만든 확대 상태가 바로 원래대로 돌아가 버린다. */
+  let tapStart = null, tapMulti = false, tapMoved = false, lastTap = 0;
+
+  /* ---- 휠: 가격축 위 또는 Shift 를 누른 채면 세로 간격 조절 ---- */
   el.addEventListener("wheel", (e) => {
     if (!S.candles.length) return;
     e.preventDefault();
     const rect = el.getBoundingClientRect();
-    /* 오른쪽 가격축 위 또는 Shift 를 누른 채면 세로 간격을 조절한다 */
-    if (e.shiftKey || (e.clientX - rect.left) > rect.width - MR) {
+    if (e.shiftKey || inAxis(e.clientX, rect)) {
       setYZoom(S.yZoom * (e.deltaY > 0 ? 0.88 : 1.14), true);
       return;
     }
@@ -1574,112 +1592,131 @@ function bindCandle() {
     zoomTo(S.view.count * (e.deltaY > 0 ? 1.15 : 0.87), idxAtX(e.clientX, rect), frac);
   }, { passive: false });
 
-  /* ---- 마우스 ---- */
+  /* ---- 마우스: 가격축 위는 세로 간격, 본문은 좌우 이동 ---- */
   el.addEventListener("mousedown", (e) => {
     const rect = el.getBoundingClientRect();
-    const onAxis = (e.clientX - rect.left) > rect.width - MR;
-    drag = { x: e.clientX, y: e.clientY, s: S.view.start, o: S.yOffset, z: S.yZoom, onAxis };
+    if (inAxis(e.clientX, rect)) yDrag = { y: e.clientY, z: S.yZoom };
+    else panDrag = { x: e.clientX, s: S.view.start };
   });
   el.addEventListener("mousemove", (e) => {
     if (!S.candles.length) return;
     const rect = el.getBoundingClientRect();
-    if (drag && drag.onAxis) {
-      /* 가격축을 위아래로 끌면 간격이 늘거나 줄어든다 */
-      setYZoom(drag.z * Math.exp((drag.y - e.clientY) / 220), true);
-      return;
-    }
-    if (drag) {
+    el.style.cursor = (!panDrag && !yDrag && inAxis(e.clientX, rect)) ? "ns-resize" : "crosshair";
+
+    if (yDrag) { setYZoom(yDrag.z * Math.exp((yDrag.y - e.clientY) / 180), true); return; }
+    if (panDrag) {
       const cw = (rect.width - MR) / S.view.count;
       S.view.start = Math.max(0, Math.min(
-        drag.s + Math.round((drag.x - e.clientX) / cw),
+        panDrag.s + Math.round((panDrag.x - e.clientX) / cw),
         S.candles.length - S.view.count));
-      /* 세로로도 함께 이동 */
-      S.yOffset = drag.o - ((drag.y - e.clientY) / lastGeom.priceH) * (1.08 / S.yZoom);
+      drawCandle();
     } else {
       hoverIdx = Math.floor((e.clientX - rect.left) / ((rect.width - MR) / S.view.count));
+      drawCandle();
     }
+  });
+  window.addEventListener("mouseup", () => { panDrag = null; yDrag = null; });
+  el.addEventListener("mouseleave", () => {
+    panDrag = null; yDrag = null; hoverIdx = null;
+    el.style.cursor = "crosshair";
     drawCandle();
   });
-  window.addEventListener("mouseup", () => { drag = null; });
-  el.addEventListener("mouseleave", () => { drag = null; hoverIdx = null; drawCandle(); });
 
-  /* ---- 터치: 한 손가락은 이동, 두 손가락은 핀치 ---- */
-  const mid = (t) => (t[0].clientX + t[1].clientX) / 2;
-
+  /* ---- 터치 ---- */
   el.addEventListener("touchstart", (e) => {
     if (!S.candles.length) return;
     const rect = el.getBoundingClientRect();
+
     if (e.touches.length >= 2) {
+      tapMulti = true;
+      panDrag = null; yDrag = null; hoverIdx = null;
       const cx = mid(e.touches);
       pinch = {
         dx0: Math.abs(e.touches[0].clientX - e.touches[1].clientX),
         dy0: Math.abs(e.touches[0].clientY - e.touches[1].clientY),
-        count0: S.view.count,
-        zoom0: S.yZoom,
+        count0: S.view.count, zoom0: S.yZoom,
         anchor: idxAtX(cx, rect),
         frac: Math.max(0, Math.min(1, (cx - rect.left) / (rect.width - MR)))
       };
-      drag = null;
-      hoverIdx = null;
-    } else {
-      pinch = null;
-      drag = { x: e.touches[0].clientX, y: e.touches[0].clientY,
-               s: S.view.start, o: S.yOffset };
+      return;
     }
+
+    const t = e.touches[0];
+    tapStart = { x: t.clientX, y: t.clientY, t: Date.now() };
+    tapMoved = false;
+    pinch = null;
+
+    /* 손가락을 뗀 자리가 가격축이면 간격 조절, 본문이면 좌우 이동 —
+       한 번 정해지면 이 제스처가 끝날 때까지 바뀌지 않는다 */
+    if (inAxis(t.clientX, rect)) { yDrag = { y: t.clientY, z: S.yZoom }; panDrag = null; }
+    else { panDrag = { x: t.clientX, s: S.view.start }; yDrag = null; }
   }, { passive: false });
 
   el.addEventListener("touchmove", (e) => {
     if (!S.candles.length) return;
-    e.preventDefault();                       /* 화면 전체가 확대되는 것을 막는다 */
+    e.preventDefault();
     const rect = el.getBoundingClientRect();
 
     if (pinch && e.touches.length >= 2) {
       const dx = Math.abs(e.touches[0].clientX - e.touches[1].clientX);
       const dy = Math.abs(e.touches[0].clientY - e.touches[1].clientY);
-      /* 손가락을 가로로 벌리면 기간이, 세로로 벌리면 가격 간격이 바뀐다.
-         처음 간격이 너무 좁은 축은 흔들리므로 건드리지 않는다. */
       if (pinch.dy0 > 45 && dy > 1) S.yZoom = Math.max(0.25, Math.min(8, pinch.zoom0 * (dy / pinch.dy0)));
-      if (pinch.dx0 > 45 && dx > 1) {
-        zoomTo(pinch.count0 * (pinch.dx0 / dx), pinch.anchor, pinch.frac);
-      } else {
-        drawCandle();
-      }
+      if (pinch.dx0 > 45 && dx > 1) zoomTo(pinch.count0 * (pinch.dx0 / dx), pinch.anchor, pinch.frac);
+      else drawCandle();
       return;
     }
-    if (drag && e.touches.length === 1) {
+    if (e.touches.length !== 1) return;
+
+    const t = e.touches[0];
+    if (tapStart && Math.hypot(t.clientX - tapStart.x, t.clientY - tapStart.y) > 8) tapMoved = true;
+
+    if (yDrag) { setYZoom(yDrag.z * Math.exp((yDrag.y - t.clientY) / 180), true); return; }
+    if (panDrag) {
       const cw = (rect.width - MR) / S.view.count;
       S.view.start = Math.max(0, Math.min(
-        drag.s + Math.round((drag.x - e.touches[0].clientX) / cw),
+        panDrag.s + Math.round((panDrag.x - t.clientX) / cw),
         S.candles.length - S.view.count));
-      S.yOffset = drag.o -
-        ((drag.y - e.touches[0].clientY) / lastGeom.priceH) * (1.08 / S.yZoom);
       drawCandle();
     }
   }, { passive: false });
 
   const endTouch = (e) => {
-    if (!e.touches || e.touches.length === 0) { drag = null; pinch = null; return; }
-    /* 두 손가락 중 하나만 떼면 남은 손가락으로 이동을 이어간다 */
-    if (e.touches.length === 1) {
+    const remain = e.touches ? e.touches.length : 0;
+    if (remain === 0) { panDrag = null; yDrag = null; pinch = null; return; }
+    if (remain === 1) {
+      /* 두 손가락 중 하나만 뗐다 — 남은 손가락으로 이어가되,
+         이 순간의 touchend 는 탭이 아니므로 아래 더블탭 판정에서 제외한다 */
       pinch = null;
-      drag = { x: e.touches[0].clientX, y: e.touches[0].clientY,
-               s: S.view.start, o: S.yOffset };
+      const rect = el.getBoundingClientRect();
+      const t = e.touches[0];
+      if (inAxis(t.clientX, rect)) yDrag = { y: t.clientY, z: S.yZoom };
+      else panDrag = { x: t.clientX, s: S.view.start };
     }
   };
   el.addEventListener("touchend", endTouch);
-  el.addEventListener("touchcancel", endTouch);
+  el.addEventListener("touchcancel", () => {
+    panDrag = null; yDrag = null; pinch = null; tapStart = null;
+  });
 
-  /* 더블탭하면 기본 배율로 되돌린다 */
-  let lastTap = 0;
-  el.addEventListener("touchend", () => {
+  /* ---- 두 번 두드리면 기본값으로 ----
+     실제 탭(한 손가락, 큰 이동 없음, 300ms 이내)일 때만 판정한다. */
+  el.addEventListener("touchend", (e) => {
+    if (e.touches && e.touches.length > 0) return;
+    const wasTap = !!tapStart && !tapMulti && !tapMoved && (Date.now() - tapStart.t) < 300;
+    tapMulti = false;
+    tapStart = null;
+    if (!wasTap) { lastTap = 0; return; }
+
     const now = Date.now();
-    if (now - lastTap < 300 && S.candles.length) {
+    if (now - lastTap < 320 && S.candles.length) {
       S.view.count = Math.min(90, S.candles.length);
       S.view.start = S.candles.length - S.view.count;
       S.yZoom = 1; S.yOffset = 0;
       drawCandle();
+      lastTap = 0;
+    } else {
+      lastTap = now;
     }
-    lastTap = now;
   });
 }
 
