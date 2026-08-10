@@ -203,10 +203,30 @@ footer b{color:var(--txt-dim)}
   border-radius:8px;padding:11px 13px;line-height:1.75
 }
 .retry{
-  margin-top:16px;padding:9px 20px;font-size:13px;font-weight:700;
+  padding:9px 18px;font-size:12.5px;font-weight:700;
   background:#1E2A3E;border:1px solid #33465f;border-radius:8px;color:var(--txt)
 }
 .retry:hover{background:#26344B}
+.retry.ghost{background:transparent;color:var(--txt-dim)}
+.retry.ghost:hover{background:#182234;color:var(--txt)}
+.retry.mini{padding:4px 10px;font-size:11px;margin-left:6px}
+.fatal .acts{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin-top:16px}
+.fatal .fine{margin-top:14px;font-size:11px;color:var(--txt-mute);line-height:1.7}
+table.diag{
+  margin:14px auto 0;border-collapse:collapse;font-family:var(--mono);font-size:11px
+}
+table.diag th,table.diag td{
+  border:1px solid var(--line);padding:4px 10px;text-align:left;color:var(--txt-dim)
+}
+table.diag th{background:#131B2A;color:var(--txt-mute);font-weight:600}
+table.diag .okc{color:var(--teal)}
+table.diag .ngc{color:var(--up)}
+.degraded{
+  padding:9px 13px;margin-bottom:12px;border-radius:var(--r);line-height:1.7;
+  background:rgba(232,184,75,.08);border:1px solid rgba(232,184,75,.32);
+  font-size:12px;color:#D9C88E
+}
+.degraded b{color:var(--gold)}
 .hidden{display:none !important}
 @media(max-width:560px){
   .wrap{padding:10px 11px 70px}
@@ -285,6 +305,8 @@ footer b{color:var(--txt-dim)}
       <div class="gnote" id="totNote">원화마켓 전 종목 합계</div>
     </div>
   </section>
+
+  <div class="degraded hidden" id="degraded"></div>
 
   <nav class="tabs" role="tablist">
     <button role="tab" aria-selected="true" data-tab="map">트리맵</button>
@@ -386,12 +408,74 @@ footer b{color:var(--txt-dim)}
    → 서버 없이 GitHub Pages에서 동작하도록 재작성
    ============================================================ */
 
-/* 업비트 공개 API는 브라우저 직접 호출(CORS)을 허용합니다.
-   사내망/차단 환경이면 아래에 Cloudflare Worker 주소를 넣어 우회하세요.
-   예) const PROXY = "https://ict-proxy.example.workers.dev/?url="; */
-const PROXY = "";
-const api = (path) => PROXY ? PROXY + encodeURIComponent("https://api.upbit.com" + path)
-                            : "https://api.upbit.com" + path;
+/* ============================================================
+   통신 경로 설정
+   업비트는 브라우저 직접 호출을 보장하지 않는다. 공식 문서에도
+   요청 한도를 넘으면 CORS 오류가 나며 프록시 구성을 권한다고 적혀 있다.
+   따라서 아래 순서로 자동 전환한다.
+
+     1) MY_PROXY  — 직접 띄운 Cloudflare Worker (가장 안정적, 권장)
+     2) 직접 호출  — 되면 그대로 사용
+     3) 공개 우회   — 사용자가 화면에서 눌러 동의했을 때만
+     4) 소켓 전용   — 위가 모두 막히면 웹소켓만으로 시세판·트리맵 가동
+
+   저장소의 worker.js 를 Cloudflare 에 배포한 뒤 주소를 넣으면 끝이다.
+   예) const MY_PROXY = "https://coin-tower.내계정.workers.dev/?url=";
+   ============================================================ */
+const MY_PROXY = "https://coin-tower.a01032767223.workers.dev/?url=";
+
+/* 공개 우회 서버 — 기본으로는 쓰지 않는다. 실패 화면에서 눌러야 켜진다. */
+const PUBLIC_PROXIES = [
+  ["allorigins", "https://api.allorigins.win/raw?url="],
+  ["corsproxy",  "https://corsproxy.io/?url="]
+];
+
+const UPBIT = "https://api.upbit.com";
+let activeBase = null;          // null = 아직 미정, "" = 직접 호출
+let transportName = "미정";
+
+const buildUrl = (base, path) =>
+  base ? base + encodeURIComponent(UPBIT + path) : UPBIT + path;
+
+async function rawGet(base, path, ms = 8000) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), ms);
+  try {
+    const res = await fetch(buildUrl(base, path), { signal: ctl.signal });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    return await res.json();
+  } finally { clearTimeout(timer); }
+}
+
+/* 사용 가능한 경로를 한 번만 찾아 고정한다 */
+async function probeTransport(includePublic) {
+  const cands = [];
+  if (MY_PROXY) cands.push(["내 워커", MY_PROXY]);
+  cands.push(["직접 호출", ""]);
+  if (includePublic) PUBLIC_PROXIES.forEach(([n, u]) => cands.push(["공개 우회 " + n, u]));
+
+  const log = [];
+  for (const [name, base] of cands) {
+    const t0 = Date.now();
+    try {
+      const d = await rawGet(base, "/v1/market/all?isDetails=false", 7000);
+      if (!Array.isArray(d) || !d.length) throw new Error("빈 응답");
+      activeBase = base; transportName = name;
+      log.push({ name, ok: true, ms: Date.now() - t0 });
+      S.probeLog = log;
+      return true;
+    } catch (e) {
+      log.push({ name, ok: false, ms: Date.now() - t0, msg: e.name === "AbortError" ? "시간 초과" : e.message });
+    }
+  }
+  S.probeLog = log;
+  return false;
+}
+
+async function jget(path) {
+  if (activeBase === null) throw new Error("연결 경로 미확정");
+  return rawGet(activeBase, path);
+}
 
 /* ---------- 상태 ---------- */
 const S = {
@@ -413,7 +497,9 @@ const S = {
   loadingCandle: false,
   altHorizon: 90,       // 알트시즌 산정 기간 (일)
   alt: null,            // {d30, d90, at}
-  showWhale: true       // 세력 레이더 오버레이
+  showWhale: true,      // 세력 레이더 오버레이
+  probeLog: [],         // 연결 경로 진단 기록
+  wsOnly: false         // 소켓 전용 축소 모드
 };
 
 const PERIODS = [
@@ -454,10 +540,34 @@ const mapRateColor = (r) => r > 0 ? "#4D93FF" : r < 0 ? "#FF4D5E" : "var(--flat)
 /* ============================================================
    1. 마스터 데이터 적재
    ============================================================ */
-async function jget(path) {
-  const res = await fetch(api(path), { headers: { accept: "application/json" } });
-  if (!res.ok) throw new Error(path + " → " + res.status);
-  return res.json();
+/* REST 가 전부 막혔을 때 쓰는 내장 종목표.
+   웹소켓은 CORS 제약을 받지 않으므로 이 목록만 있으면 시세는 흐른다.
+   상장 폐지된 코드가 섞여 있어도 응답이 오지 않을 뿐 문제되지 않고,
+   목록에 없는 신규 상장 종목은 표시되지 않는다. */
+const FALLBACK_LIST = `BTC 비트코인,ETH 이더리움,XRP 리플,SOL 솔라나,ADA 에이다,DOGE 도지코인,
+TRX 트론,LINK 체인링크,AVAX 아발란체,DOT 폴카닷,SHIB 시바이누,BCH 비트코인캐시,
+LTC 라이트코인,ETC 이더리움클래식,XLM 스텔라루멘,ATOM 코스모스,HBAR 헤데라,VET 비체인,
+ALGO 알고랜드,SAND 샌드박스,MANA 디센트럴랜드,AXS 엑시인피니티,APT 앱토스,ARB 아비트럼,
+OP 옵티미즘,SUI 수이,SEI 세이,TIA 셀레스티아,NEAR 니어프로토콜,INJ 인젝티브,IMX 이뮤터블엑스,
+GRT 더그래프,AAVE 에이브,MKR 메이커,SNX 신세틱스,CRV 커브,COMP 컴파운드,UNI 유니스왑,
+LDO 리도다오,STX 스택스,FLOW 플로우,CHZ 칠리즈,ENJ 엔진코인,GMT 스테픈,WAVES 웨이브,
+ZIL 질리카,ONT 온톨로지,QTUM 퀀텀,ICX 아이콘,IOTA 아이오타,IOST 아이오에스티,ANKR 앵커,
+STORJ 스토리지,BAT 베이직어텐션토큰,ZRX 제로엑스,KNC 카이버네트워크,SXP 솔라,CVC 시빅,
+STEEM 스팀,MTL 메탈,GLM 골렘,MVL 엠블,HIVE 하이브,KAVA 카바,POWR 파워렛저,BORA 보라,
+JST 저스트,CRO 크로노스,SC 시아코인,BTT 비트토렌트,ONG 온톨로지가스,GAS 가스,ELF 엘프,
+WAXP 왁스,HUNT 헌트,PLA 플레이댑,DKA 에이닷다카,AQT 알파쿼크,XEC 이캐시,MED 메디블록,
+MLK 밀크,CBK 코박토큰,ORBS 오브스,ARDR 아더,LSK 리스크,CTC 크레딧코인,ASTR 아스타,
+MASK 마스크네트워크,PYTH 피스네트워크,JUP 주피터,ONDO 온도파이낸스,ENS 이더리움네임서비스,
+BLUR 블러,W 웜홀,ZETA 제타체인,ALT 알트레이어,RENDER 렌더토큰,WLD 월드코인,PEPE 페페,
+BONK 봉크,POL 폴리곤에코시스템토큰,T 쓰레스홀드,STRAX 스트라티스,AHT 아하토큰,VELO 벨로,
+SOPH 소피아,MOCA 모카버스,USDT 테더`;
+
+function buildFallbackMarkets() {
+  return FALLBACK_LIST.split(",").map((x) => x.trim()).filter(Boolean).map((x) => {
+    const i = x.indexOf(" ");
+    const code = x.slice(0, i).trim(), ko = x.slice(i + 1).trim();
+    return { market: "KRW-" + code, code, ko, en: code };
+  });
 }
 
 async function loadMarkets() {
@@ -512,7 +622,7 @@ function connectWS() {
   ws.binaryType = "arraybuffer";
 
   ws.onopen = () => {
-    setLed("on", "실시간 연결됨");
+    setLed("on", S.wsOnly ? "소켓 전용 연결" : "실시간 연결됨");
     const codes = S.markets.map((m) => `"${m.market}"`).join(",");
     ws.send(`[{"ticket":"coin-tower"},{"type":"ticker","codes":[${codes}]},{"format":"SIMPLE"}]`);
     clearInterval(wsTimer);
@@ -525,8 +635,12 @@ function connectWS() {
     catch (err) { return; }
     if (!d.cd) return;                       // SIMPLE 포맷: cd = code
     const code = d.cd.slice(4);
+    /* 소켓 전용 모드에서는 들어오는 시세로 종목을 직접 채운다 */
+    if (!S.byCode[code]) {
+      if (!S.wsOnly) return;
+      S.byCode[code] = { code, price: 0, rate: 0, change: 0, volPrice: 0, volQty: 0, high: 0, low: 0 };
+    }
     const cur = S.byCode[code];
-    if (!cur) return;
     cur.price = d.tp;                        // trade_price
     cur.rate = d.scr;                        // signed_change_rate
     cur.change = d.scp;
@@ -641,6 +755,7 @@ function drawGauge(pct, ups, total) {
 
 /* 스파클라인 (BTC/ETH 최근 60봉) */
 async function drawSpark(code, id) {
+  if (S.wsOnly) return;
   try {
     const raw = await jget(`/v1/candles/minutes/60?market=KRW-${code}&count=60`);
     const arr = raw.map((d) => d.trade_price).reverse();
@@ -690,6 +805,7 @@ const ret = (closes, n) =>
   closes.length > n ? closes[closes.length - 1] / closes[closes.length - 1 - n] - 1 : null;
 
 async function computeAltSeason() {
+  if (S.wsOnly) return;
   const alts = Object.values(S.byCode)
     .filter((t) => t.code !== "BTC" && !STABLE.has(t.code) && t.volPrice > 0)
     .sort((a, b) => b.volPrice - a.volPrice)
@@ -937,6 +1053,15 @@ function drawRows() {
    ============================================================ */
 async function loadCandles() {
   if (!S.selected || S.loadingCandle) return;
+  if (S.wsOnly) {
+    S.candles = [];
+    const e = document.getElementById("cdEmpty");
+    e.textContent = "소켓 전용 모드에서는 캔들을 받을 수 없습니다. 프록시를 설정하면 표시됩니다.";
+    e.classList.remove("hidden");
+    d3.select("#candle").selectAll("*").remove();
+    document.getElementById("whaleBar").innerHTML = "";
+    return;
+  }
   S.loadingCandle = true;
   try {
     const raw = await jget(`/v1/candles/${S.period}?market=KRW-${S.selected}&count=200`);
@@ -1371,56 +1496,107 @@ function bindUI() {
 /* ============================================================
    10. 부팅
    ============================================================ */
-/* 최대 3회까지 간격을 늘려가며 재시도한다 */
-async function loadAll() {
+/* 연결 경로를 찾고 시세를 적재한다 */
+async function loadAll(includePublic) {
   const fatal = document.getElementById("fatal");
-  for (let attempt = 1; attempt <= 3; attempt++) {
-    try {
-      setLed("", attempt === 1 ? "데이터 불러오는 중" : `재시도 ${attempt}/3`);
-      await loadMarkets();
-      await loadTickers();
-      fatal.classList.add("hidden");
-      document.getElementById("treemap").style.display = "";
-      return true;
-    } catch (e) {
-      if (attempt < 3) await new Promise((r) => setTimeout(r, attempt * 1200));
-      else showFatal(e);
-    }
+  setLed("", "연결 경로 확인 중");
+
+  if (activeBase === null && !(await probeTransport(includePublic))) {
+    showFatal();
+    return false;
   }
-  return false;
+
+  try {
+    setLed("", "시세 불러오는 중");
+    await loadMarkets();
+    await loadTickers();
+  } catch (e) {
+    activeBase = null;
+    showFatal(e);
+    return false;
+  }
+
+  /* 축소 모드에서 쌓인 종목은 정식 목록으로 갈아끼운다 */
+  if (S.wsOnly) {
+    const valid = new Set(S.markets.map((m) => m.code));
+    Object.keys(S.byCode).forEach((k) => { if (!valid.has(k)) delete S.byCode[k]; });
+  }
+  S.wsOnly = false;
+  fatal.classList.add("hidden");
+  document.getElementById("treemap").style.display = "";
+  document.getElementById("degraded").classList.add("hidden");
+  return true;
+}
+
+/* REST 가 전부 막혔을 때: 웹소켓만으로 가동 */
+function startWsOnly() {
+  S.wsOnly = true;
+  S.markets = buildFallbackMarkets();
+  Object.keys(S.byCode).forEach((k) => delete S.byCode[k]);
+
+  document.getElementById("fatal").classList.add("hidden");
+  document.getElementById("treemap").style.display = "";
+  const deg = document.getElementById("degraded");
+  deg.innerHTML =
+    `<b>소켓 전용 모드</b> 시세·트리맵·러닝바·시세판은 정상 동작합니다. ` +
+    `캔들 차트와 알트시즌 지수는 REST 통신이 필요해 쉽니다. ` +
+    `<button class="retry mini" id="degRetry">일반 모드로 다시 시도</button>`;
+  deg.classList.remove("hidden");
+  document.getElementById("degRetry").addEventListener("click", async () => {
+    activeBase = null;
+    if (await loadAll(true)) startApp();
+  });
+
+  setLed("on", "소켓 전용 연결");
+  connectWS();
+  startTimers();
+}
+
+function probeTable() {
+  if (!S.probeLog || !S.probeLog.length) return "";
+  return `<table class="diag"><tr><th>경로</th><th>결과</th><th>소요</th></tr>` +
+    S.probeLog.map((r) =>
+      `<tr><td>${r.name}</td>` +
+      `<td class="${r.ok ? "okc" : "ngc"}">${r.ok ? "성공" : (r.msg || "실패")}</td>` +
+      `<td>${r.ms}ms</td></tr>`).join("") + `</table>`;
 }
 
 function showFatal(err) {
-  setLed("err", "데이터 불러오기 실패");
-  const local = location.protocol === "file:";
+  setLed("err", "시세 연결 실패");
   const framed = window.self !== window.top;
+  const local = location.protocol === "file:";
   const fatal = document.getElementById("fatal");
   document.getElementById("treemap").style.display = "none";
 
-  let why;
-  if (framed) {
-    why = "지금 이 화면은 미리보기 틀 안에서 열려 있습니다. " +
-          "미리보기는 외부 서버 호출을 막기 때문에 시세가 비어 보이는 것이 정상입니다. " +
-          "깃허브 페이지에 올리거나 파일을 브라우저에서 직접 열면 정상 동작합니다.";
-  } else if (local) {
-    why = "파일을 직접 연 상태(file://)입니다. 대부분의 브라우저에서는 그대로 동작하지만, " +
-          "차단된다면 간단한 로컬 서버로 여시면 됩니다. 예: python3 -m http.server 8000";
-  } else {
-    why = "업비트 서버 응답이 없습니다. 통신망 차단이나 일시적 점검일 수 있습니다. " +
-          "사내망·학교망처럼 외부 호출이 막힌 곳이라면 소스 상단 PROXY 값을 설정하세요.";
-  }
+  const why = framed
+    ? "지금 화면이 미리보기 틀 안에서 열려 있습니다. 미리보기는 외부 서버 호출을 막으므로 시세가 비는 것이 정상입니다."
+    : local
+      ? "파일을 직접 연 상태(file://)입니다. 브라우저가 외부 호출을 막았을 수 있습니다."
+      : "업비트가 이 브라우저의 요청을 받지 않았습니다. 업비트는 브라우저 직접 호출을 보장하지 않으며, " +
+        "공식 문서에서도 프록시 구성을 권하고 있습니다.";
 
   fatal.innerHTML =
     `<h3>업비트 시세를 불러오지 못했습니다</h3>` +
-    `<p>${err && err.message ? "응답: " + err.message : ""}</p>` +
     `<div class="why">${why}</div>` +
-    `<p style="margin-top:12px">우회가 필요하면 <code>index.html</code> 상단의 ` +
-    `<code>const PROXY = ""</code> 에 워커 주소를 넣으세요.</p>` +
-    `<button class="retry" id="retryBtn">다시 시도</button>`;
+    probeTable() +
+    `<div class="acts">` +
+    `<button class="retry" id="btnWs">소켓 전용으로 보기</button>` +
+    `<button class="retry ghost" id="btnPub">공개 우회 서버로 연결</button>` +
+    `<button class="retry ghost" id="btnRetry">다시 시도</button>` +
+    `</div>` +
+    `<p class="fine">권장 해결책은 저장소의 <code>worker.js</code> 를 Cloudflare 에 배포한 뒤 ` +
+    `<code>MY_PROXY</code> 에 주소를 넣는 것입니다. 자세한 절차는 README 에 있습니다.</p>`;
   fatal.classList.remove("hidden");
-  document.getElementById("retryBtn").addEventListener("click", async () => {
-    fatal.innerHTML = `<p>다시 연결하는 중…</p>`;
-    if (await loadAll()) startApp();
+
+  document.getElementById("btnWs").addEventListener("click", () => startWsOnly());
+  document.getElementById("btnRetry").addEventListener("click", async () => {
+    activeBase = null;
+    if (await loadAll(false)) startApp();
+  });
+  document.getElementById("btnPub").addEventListener("click", async (e) => {
+    e.target.textContent = "연결 중…";
+    activeBase = null;
+    if (await loadAll(true)) startApp();
   });
 }
 
@@ -1441,12 +1617,15 @@ function startApp() {
   drawSpark("ETH", "cardETH");
   connectWS();
   computeAltSeason();
+  startTimers();
+}
 
+function startTimers() {
   if (started) return;   /* 타이머 중복 등록 방지 */
   started = true;
 
-  /* 알트시즌 지수는 30분마다 재집계 */
-  setInterval(computeAltSeason, 1800000);
+  /* 알트시즌 지수는 30분마다 재집계 (소켓 전용 모드에서는 건너뜀) */
+  setInterval(() => { if (!S.wsOnly) computeAltSeason(); }, 1800000);
 
   /* 1초마다 화면 갱신 (원본의 스토어 스로틀링 패턴 계승) */
   setInterval(() => {
@@ -1468,7 +1647,10 @@ function startApp() {
   }, 1000);
 
   /* 스파크라인 5분 갱신 */
-  setInterval(() => { drawSpark("BTC", "cardBTC"); drawSpark("ETH", "cardETH"); }, 300000);
+  setInterval(() => {
+    if (S.wsOnly) return;
+    drawSpark("BTC", "cardBTC"); drawSpark("ETH", "cardETH");
+  }, 300000);
 
   /* 주소창 해시로 진입한 종목 복원 */
   const h = location.hash.replace("#", "").toUpperCase();
@@ -1478,7 +1660,7 @@ function startApp() {
 async function boot() {
   bindUI();
   setInterval(tickClock, 1000); tickClock();
-  if (await loadAll()) startApp();
+  if (await loadAll(false)) startApp();
 }
 
 if ("serviceWorker" in navigator) {
