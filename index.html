@@ -329,7 +329,7 @@ table.diag .ngc{color:var(--up)}
             <button data-v="70" aria-pressed="false">70</button>
             <button data-v="999" aria-pressed="false">전체</button>
           </div>
-          <div class="hint">칸 크기 = 규모 · 색 = 24h 등락률 (파랑 상승 / 빨강 하락)</div>
+          <div class="hint">칸 크기 = 규모 · 색 = 24h 등락률 (녹색 상승 / 빨강 하락)</div>
         </div>
         <div class="stage-body">
           <svg id="treemap"></svg>
@@ -369,6 +369,9 @@ table.diag .ngc{color:var(--up)}
             <button class="chip" id="tglMA" aria-pressed="true">이동평균</button>
             <button class="chip" id="tglVol" aria-pressed="true">거래량</button>
             <button class="chip" id="tglWhale" aria-pressed="true">세력 레이더</button>
+          </div>
+          <div class="hint" style="width:100%;margin-left:0">
+            두 손가락으로 확대·축소 · 끌어서 이동 · 두 번 두드리면 원래대로
           </div>
         </div>
         <div class="stage-body">
@@ -527,15 +530,15 @@ const fmtBig = (v) => {
 };
 const rateColor = (r) => r > 0 ? "var(--up)" : r < 0 ? "var(--down)" : "var(--flat)";
 
-/* 트리맵 전용 등락률 색 (국제 관행: 파랑 상승 / 빨강 하락)
+/* 트리맵 전용 등락률 색 (녹색 상승 / 빨강 하락)
    숫자와 캔들 등 나머지 화면은 국내 관행(빨강 상승 / 파랑 하락)을 그대로 유지한다. */
 const heat = d3.scaleLinear()
   .domain([-0.10, -0.04, -0.012, 0, 0.012, 0.04, 0.10])
-  .range(["#FF2E43", "#D6394C", "#7A3947", "#334053", "#2C4A6E", "#1D5FC4", "#0B4BA8"])
+  .range(["#FF2E43", "#D6394C", "#7A3947", "#334053", "#2E6B4B", "#1D9E5C", "#14C46B"])
   .clamp(true);
 
 /* 트리맵 말풍선 글자색도 칸 색과 같은 규칙을 따라야 헷갈리지 않는다 */
-const mapRateColor = (r) => r > 0 ? "#4D93FF" : r < 0 ? "#FF4D5E" : "var(--flat)";
+const mapRateColor = (r) => r > 0 ? "#3ED07A" : r < 0 ? "#FF4D5E" : "var(--flat)";
 
 /* ============================================================
    1. 마스터 데이터 적재
@@ -1064,12 +1067,32 @@ async function loadCandles() {
   }
   S.loadingCandle = true;
   try {
-    const raw = await jget(`/v1/candles/${S.period}?market=KRW-${S.selected}&count=200`);
-    S.candles = raw.map((d) => ({
-      t: d.timestamp - (d.timestamp % periodMs(S.period)),
-      o: d.opening_price, h: d.high_price, l: d.low_price, c: d.trade_price,
-      v: d.candle_acc_trade_price, kst: d.candle_date_time_kst
-    })).reverse();
+    /* 업비트는 한 번에 200봉까지만 준다.
+       MA120 을 화면 전체에 그리려면 더 필요하므로 두 번 나눠 받는다. */
+    const market = S.selected;
+    const page1 = await jget(`/v1/candles/${S.period}?market=KRW-${market}&count=200`);
+    let raw = page1;
+    if (page1.length === 200) {
+      const oldest = page1[page1.length - 1].candle_date_time_utc;
+      try {
+        const page2 = await jget(
+          `/v1/candles/${S.period}?market=KRW-${market}` +
+          `&to=${encodeURIComponent(oldest + "Z")}&count=200`);
+        raw = page1.concat(page2);
+      } catch (e) { /* 2쪽이 없으면 1쪽만으로 진행 */ }
+    }
+    if (market !== S.selected) return;   /* 그 사이 종목이 바뀌었으면 버린다 */
+
+    /* 시간 기준으로 중복을 제거하고 오래된 순으로 정렬 */
+    const seen = new Map();
+    raw.forEach((d) => {
+      const t = d.timestamp - (d.timestamp % periodMs(S.period));
+      if (!seen.has(t)) seen.set(t, {
+        t, o: d.opening_price, h: d.high_price, l: d.low_price,
+        c: d.trade_price, v: d.candle_acc_trade_price, kst: d.candle_date_time_kst
+      });
+    });
+    S.candles = [...seen.values()].sort((a, b) => a.t - b.t);
     S.view.count = Math.min(90, S.candles.length);
     S.view.start = Math.max(0, S.candles.length - S.view.count);
     drawCandle();
@@ -1178,7 +1201,7 @@ function drawCandle() {
 
   const W = host.parentElement.clientWidth;
   const H = Math.max(340, Math.min(560, Math.round(W * 0.48)));
-  const mR = 66, mB = 24, mT = 10;
+  const mR = MR, mB = 24, mT = 10;
   const volH = S.showVol ? Math.round((H - mT - mB) * 0.2) : 0;
   const priceH = H - mT - mB - volH - (S.showVol ? 8 : 0);
   const plotW = W - mR;
@@ -1292,7 +1315,7 @@ function drawCandle() {
 
   /* 이동평균 */
   if (S.showMA) {
-    [[5, "#E8B84B"], [20, "#37C6B0"], [60, "#B48AE8"]].forEach(([n, col]) => {
+    [[5, "#E8B84B"], [20, "#37C6B0"], [60, "#B48AE8"], [120, "#5B8DEF"]].forEach(([n, col]) => {
       const pts = [];
       for (let i = 0; i < c; i++) {
         const v = ma(S.candles, n, s + i);
@@ -1300,12 +1323,14 @@ function drawCandle() {
       }
       if (pts.length > 1) {
         svg.append("path").attr("fill", "none").attr("stroke", col)
-          .attr("stroke-width", 1.2).attr("opacity", .9)
+          .attr("stroke-width", n === 120 ? 1.7 : 1.2)   /* 추세 분기선은 굵게 */
+          .attr("opacity", n === 120 ? 1 : .9)
           .attr("d", d3.line()(pts));
       }
     });
     const lg = svg.append("g").attr("transform", "translate(8,16)");
-    [["MA5", "#E8B84B"], ["MA20", "#37C6B0"], ["MA60", "#B48AE8"]].forEach(([t, col], i) => {
+    [["MA5", "#E8B84B"], ["MA20", "#37C6B0"], ["MA60", "#B48AE8"], ["MA120", "#5B8DEF"]]
+      .forEach(([t, col], i) => {
       lg.append("text").attr("x", i * 46).attr("fill", col)
         .attr("font-size", 10).attr("font-family", "var(--mono)").text(t);
     });
@@ -1359,46 +1384,124 @@ function setReadout(d, w) {
     `<span style="margin-left:auto;color:var(--txt-mute)">${new Date(d.t).toLocaleString("ko-KR")}</span>`;
 }
 
-/* 캔들 상호작용: 휠 확대, 드래그 이동, 호버 크로스헤어 */
+/* ------------------------------------------------------------
+   캔들 조작: 휠 확대 · 드래그 이동 · 두 손가락 핀치 · 크로스헤어
+   ------------------------------------------------------------ */
+const MR = 66;                       /* 가격축 폭 (drawCandle 과 동일) */
+const MIN_BARS = 15;
+
+/* 화면상의 x 좌표가 가리키는 봉 번호 */
+function idxAtX(clientX, rect) {
+  const cw = (rect.width - MR) / S.view.count;
+  return S.view.start + Math.floor((clientX - rect.left) / cw);
+}
+
+/* anchor 봉을 화면의 같은 자리에 붙들어 둔 채 배율만 바꾼다 */
+function zoomTo(newCount, anchorIdx, frac) {
+  const len = S.candles.length;
+  if (!len) return;
+  S.view.count = Math.max(MIN_BARS, Math.min(Math.round(newCount), len));
+  S.view.start = Math.max(0, Math.min(
+    Math.round(anchorIdx - frac * S.view.count), len - S.view.count));
+  drawCandle();
+}
+
 function bindCandle() {
   const el = document.getElementById("candle");
-  let drag = null;
+  let drag = null, pinch = null;
 
+  /* ---- 마우스 휠: 커서 위치를 기준으로 확대 ---- */
   el.addEventListener("wheel", (e) => {
     if (!S.candles.length) return;
     e.preventDefault();
-    const before = S.view.count;
-    const next = Math.round(before * (e.deltaY > 0 ? 1.15 : 0.87));
-    S.view.count = Math.max(20, Math.min(S.candles.length, next));
-    S.view.start = Math.max(0, Math.min(S.view.start + Math.round((before - S.view.count) / 2),
-      S.candles.length - S.view.count));
-    drawCandle();
+    const rect = el.getBoundingClientRect();
+    const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / (rect.width - MR)));
+    zoomTo(S.view.count * (e.deltaY > 0 ? 1.15 : 0.87), idxAtX(e.clientX, rect), frac);
   }, { passive: false });
 
-  const px = (e) => (e.touches ? e.touches[0].clientX : e.clientX);
-  const start = (e) => { drag = { x: px(e), s: S.view.start }; };
-  const move = (e) => {
+  /* ---- 마우스 ---- */
+  el.addEventListener("mousedown", (e) => { drag = { x: e.clientX, s: S.view.start }; });
+  el.addEventListener("mousemove", (e) => {
     if (!S.candles.length) return;
     const rect = el.getBoundingClientRect();
-    const cw = (rect.width - 66) / S.view.count;
     if (drag) {
-      const shift = Math.round((drag.x - px(e)) / cw);
-      S.view.start = Math.max(0, Math.min(drag.s + shift, S.candles.length - S.view.count));
-      drawCandle();
+      const cw = (rect.width - MR) / S.view.count;
+      S.view.start = Math.max(0, Math.min(
+        drag.s + Math.round((drag.x - e.clientX) / cw),
+        S.candles.length - S.view.count));
+    } else {
+      hoverIdx = Math.floor((e.clientX - rect.left) / ((rect.width - MR) / S.view.count));
+    }
+    drawCandle();
+  });
+  window.addEventListener("mouseup", () => { drag = null; });
+  el.addEventListener("mouseleave", () => { drag = null; hoverIdx = null; drawCandle(); });
+
+  /* ---- 터치: 한 손가락은 이동, 두 손가락은 핀치 ---- */
+  const dist = (t) => Math.hypot(
+    t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+  const mid = (t) => (t[0].clientX + t[1].clientX) / 2;
+
+  el.addEventListener("touchstart", (e) => {
+    if (!S.candles.length) return;
+    const rect = el.getBoundingClientRect();
+    if (e.touches.length >= 2) {
+      const cx = mid(e.touches);
+      pinch = {
+        d0: dist(e.touches) || 1,
+        count0: S.view.count,
+        anchor: idxAtX(cx, rect),
+        frac: Math.max(0, Math.min(1, (cx - rect.left) / (rect.width - MR)))
+      };
+      drag = null;
+      hoverIdx = null;
+    } else {
+      pinch = null;
+      drag = { x: e.touches[0].clientX, s: S.view.start };
+    }
+  }, { passive: false });
+
+  el.addEventListener("touchmove", (e) => {
+    if (!S.candles.length) return;
+    e.preventDefault();                       /* 화면 전체가 확대되는 것을 막는다 */
+    const rect = el.getBoundingClientRect();
+
+    if (pinch && e.touches.length >= 2) {
+      const d = dist(e.touches) || 1;
+      zoomTo(pinch.count0 * (pinch.d0 / d), pinch.anchor, pinch.frac);
       return;
     }
-    hoverIdx = Math.floor(((e.clientX || 0) - rect.left) / cw);
-    drawCandle();
-  };
-  const end = () => { drag = null; };
+    if (drag && e.touches.length === 1) {
+      const cw = (rect.width - MR) / S.view.count;
+      S.view.start = Math.max(0, Math.min(
+        drag.s + Math.round((drag.x - e.touches[0].clientX) / cw),
+        S.candles.length - S.view.count));
+      drawCandle();
+    }
+  }, { passive: false });
 
-  el.addEventListener("mousedown", start);
-  el.addEventListener("mousemove", move);
-  window.addEventListener("mouseup", end);
-  el.addEventListener("mouseleave", () => { hoverIdx = null; end(); drawCandle(); });
-  el.addEventListener("touchstart", start, { passive: true });
-  el.addEventListener("touchmove", (e) => { move(e); }, { passive: true });
-  el.addEventListener("touchend", end);
+  const endTouch = (e) => {
+    if (!e.touches || e.touches.length === 0) { drag = null; pinch = null; return; }
+    /* 두 손가락 중 하나만 떼면 남은 손가락으로 이동을 이어간다 */
+    if (e.touches.length === 1) {
+      pinch = null;
+      drag = { x: e.touches[0].clientX, s: S.view.start };
+    }
+  };
+  el.addEventListener("touchend", endTouch);
+  el.addEventListener("touchcancel", endTouch);
+
+  /* 더블탭하면 기본 배율로 되돌린다 */
+  let lastTap = 0;
+  el.addEventListener("touchend", () => {
+    const now = Date.now();
+    if (now - lastTap < 300 && S.candles.length) {
+      S.view.count = Math.min(90, S.candles.length);
+      S.view.start = S.candles.length - S.view.count;
+      drawCandle();
+    }
+    lastTap = now;
+  });
 }
 
 /* ============================================================
